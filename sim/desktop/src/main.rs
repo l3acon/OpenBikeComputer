@@ -1620,6 +1620,7 @@ fn main() {
                             hr: Some(&mut demo.hr),
                             power: Some(&mut demo.power),
                             cadence: Some(&mut demo.cadence),
+                            motion: None,
                         }
                     } else {
                         ReplaySensors::default()

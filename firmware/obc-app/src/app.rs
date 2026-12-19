@@ -603,7 +603,7 @@ impl App {
             self.ui.map_dirty = true;
         }
 
-        let Sensors { loc, altimeter, temperature, clock, compass, fuel, hr, power, cadence } = sensors;
+        let Sensors { loc, altimeter, temperature, clock, compass, fuel, hr, power, cadence, motion } = sensors;
         // Battery charge from the PMIC gauge, on a slow cadence. Nothing here marks a repaint:
         // Home's render key carries the level, so the riding views are not woken every 30 s.
         if self.tick_state.battery_poll_due(now_ms) {
@@ -640,6 +640,14 @@ impl App {
         if let Some(cadence) = cadence {
             if let Some(rpm) = cadence.poll() {
                 self.recorder.record_cadence(rpm, now_ms);
+            }
+        }
+        // Accelerometer samples arrive faster than the fix cadence, so drain the whole queue.
+        if let Some(motion) = motion {
+            while let Some(sample) = motion.poll() {
+                if riding {
+                    let _ = self.recorder.record_motion(sample);
+                }
             }
         }
         self.recorder.advance_effort(self.settings.effort_limits());

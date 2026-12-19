@@ -332,6 +332,21 @@ pub trait CompassSource {
     fn poll(&mut self) -> Option<f32>;
 }
 
+/// One accelerometer magnitude sample. `1000` is one g at rest, so free fall reads near zero.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MotionSample {
+    /// Acceleration magnitude in milli-g, with gravity included.
+    pub accel_mg: u16,
+    /// Milliseconds on the ride/sample clock, the clock [`TrackPoint::t_ms`] uses.
+    pub t_ms: u32,
+}
+
+/// Source of fresh accelerometer samples, drained faster than the app's fix cadence.
+pub trait MotionSource {
+    /// The next queued sample, or `None` once this tick's queue is drained.
+    fn poll(&mut self) -> Option<MotionSample>;
+}
+
 /// Source of battery state of charge in percent, called on the app's slow polling cadence.
 pub trait FuelGauge {
     /// The latest available charge reading, or `None`; callers retain the last value.
@@ -372,12 +387,13 @@ pub struct Sensors<'a> {
     pub hr: Option<&'a mut dyn HeartRateSource>,
     pub power: Option<&'a mut dyn PowerSource>,
     pub cadence: Option<&'a mut dyn CadenceSource>,
+    pub motion: Option<&'a mut dyn MotionSource>,
 }
 
 impl<'a> Sensors<'a> {
     /// The location-only set, with every optional capability absent. A host that has more fills
     /// them in with struct-update syntax (`Sensors { fuel: Some(g), ..Sensors::new(loc) }`), so a
-    /// tenth optional here does not ripple through every caller.
+    /// further optional here does not ripple through every caller.
     pub fn new(loc: &'a mut dyn LocationSource) -> Self {
         Sensors {
             loc,
@@ -389,6 +405,7 @@ impl<'a> Sensors<'a> {
             hr: None,
             power: None,
             cadence: None,
+            motion: None,
         }
     }
 }

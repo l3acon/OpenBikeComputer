@@ -75,6 +75,7 @@ impl<T: TrackRepository> DeviceHost<T> {
                 hr: sensors.hr.as_mut().map(|s| &mut **s as &mut dyn obc_ports::HeartRateSource),
                 power: sensors.power.as_mut().map(|s| &mut **s as &mut dyn obc_ports::PowerSource),
                 cadence: sensors.cadence.as_mut().map(|s| &mut **s as &mut dyn obc_ports::CadenceSource),
+                motion: sensors.motion.as_mut().map(|s| &mut **s as &mut dyn obc_ports::MotionSource),
             };
             self.host.pass(&mut self.app, clock, gestures, sensors, route.as_ref(), support)
         };

@@ -19,6 +19,7 @@
 extern crate self as obc_app;
 
 pub mod activity;
+pub mod airtime;
 mod alert;
 pub mod altitude;
 pub mod app;

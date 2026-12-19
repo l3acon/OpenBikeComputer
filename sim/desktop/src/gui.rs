@@ -528,6 +528,7 @@ impl SimGui {
                         hr: Some(&mut self.sim_sensors.hr),
                         power: Some(&mut self.sim_sensors.power),
                         cadence: Some(&mut self.sim_sensors.cadence),
+                        motion: None,
                     },
                 );
                 self.host.pass(

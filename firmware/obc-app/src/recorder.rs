@@ -16,9 +16,10 @@ use obc_elevation::DeadBand;
 use obc_formats::bike::BikeType;
 use obc_formats::ride::{Name, TripRef};
 use obc_map_scene::ground_dist_m;
-use obc_ports::{Fix, TrackPoint};
+use obc_ports::{Fix, MotionSample, TrackPoint};
 use obc_route::RideStats;
 
+use crate::airtime::{Airtime, AirtimeStats, Jump};
 use crate::altitude::AltitudeFusion;
 use crate::breadcrumb::Breadcrumb;
 use crate::device_core::{OperationToken, RecorderTag, TokenSource};
@@ -476,6 +477,9 @@ pub struct RecorderMachine {
     /// The ride's energy (J): each power sample times the time since the one before it, at most
     /// [`ENERGY_GAP_MS`], while the ride records. `None` until the first sample.
     energy_j: Option<u32>,
+    /// The jump detector. Its ledger is a per-ride total, so a session edge clears it; the open
+    /// flight is integration state and never crosses a reset.
+    airtime: Airtime,
     /// The live effort display: zones, smoothed power and the graph history. Not per ride, so no
     /// session edge resets it.
     effort: Effort,
@@ -541,6 +545,7 @@ impl RecorderMachine {
             cadence_ms_sum: 0,
             cadence_ms: 0,
             energy_j: None,
+            airtime: Airtime::new(),
             effort: Effort::new(),
             origin: RideOrigin { bike: BikeType::Road, trip: None, limits: EffortLimits { max_hr: 0, ftp_w: 0 } },
         }
@@ -901,6 +906,11 @@ impl RecorderMachine {
         self.cadence_at_ms = now_ms;
     }
 
+    /// Take one accelerometer sample. The returned jump is the one its landing completed.
+    pub(crate) fn record_motion(&mut self, sample: MotionSample) -> Option<Jump> {
+        self.airtime.push(sample)
+    }
+
     /// Integrate one barometric altitude sample into the climbed total, dead-banded so sensor noise
     /// does not inflate it. `riding` is false while paused or idle: the reference is dropped so an
     /// altitude change during the pause is not booked on resume.
@@ -1052,6 +1062,12 @@ impl RecorderMachine {
         self.cadence_ms_sum = 0;
         self.cadence_ms = 0;
         self.energy_j = None;
+        self.airtime.reset();
+    }
+
+    /// The ride's jump ledger.
+    pub fn airtime(&self) -> AirtimeStats {
+        self.airtime.stats()
     }
 
     /// Distance actually pedalled (m) — the `done` stat.
@@ -1264,6 +1280,8 @@ impl RecorderMachine {
         self.cadence_ms_sum = state.cadence_ms_sum;
         self.cadence_ms = state.cadence_ms;
         self.energy_j = state.energy_j;
+        // The checkpoint carries no jump ledger, so the continued ride starts one of its own.
+        self.airtime.reset();
     }
 }
 
@@ -1331,6 +1349,7 @@ impl RecorderMachine {
             cadence_ms_sum: _,
             cadence_ms: _,
             energy_j: _,
+            airtime: _,
             effort: _,
             origin,
         } = self;
@@ -1364,6 +1383,7 @@ impl RecorderMachine {
         assert_eq!((self.avg_hr(), self.max_hr()), (None, None), "no heart-rate summary");
         assert_eq!((self.avg_power(), self.max_power()), (None, None), "no power summary");
         assert_eq!(self.avg_cadence(), None, "no cadence summary");
+        assert_eq!(self.airtime(), AirtimeStats::default(), "no air time");
         // The integration anchors, which no accessor above reads: a fresh ride that kept them
         // would credit itself with the step from the previous ride's last fix.
         assert!(self.last_fix.is_none() && self.last_ms.is_none(), "no anchor to integrate against");
