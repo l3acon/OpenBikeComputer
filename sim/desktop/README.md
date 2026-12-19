@@ -171,6 +171,8 @@ when its capability was intentionally removed.
 | `--peak-view PLACE` | Replaces the map's terrain with a geographic test fixture |
 | `--lang en\|de\|fr\|es` | Sets the UI copy; article language comes from the installed source; the Units setting selects metric or imperial |
 | `--gpx FILE` | Loads a track, paused at its first point |
+| `--motion FILE` | Feeds a synthetic accelerometer trace (`t_ms accel_mg` per line) on the playback clock |
+| `--jumps LIST` | Feeds clean synthetic flights `start_ms:duration_ms,...` instead of a trace |
 | `--script-after TOKENS` | Applies device input after GPX replay; keeps the final position and ride clock |
 | `--diagnostics PATH` | Writes a JSONL trace of a headless `--png` run; the file must be new and different from the PNG |
 | token `f` | Draws one preparation frame; lets background work finish |

@@ -20,7 +20,7 @@ use obc_display::FbDevice64;
 use obc_host_core::{ActiveRouteSession, HostLoop, HostPlatform};
 use obc_ports::{Button, Fix, InputClock, RideClock, Sensors, SettingsSaveError, SettingsStore};
 
-use obc_replay::{gpx::Track, BaroSensor, GpxPlayer};
+use obc_replay::{gpx::Track, BaroSensor, GpxPlayer, MotionTrace};
 
 /// How long the powering-off frame stays on the glass before the process ends: long enough to
 /// read, short enough that it reads as an ending and not a hang.
@@ -131,6 +131,7 @@ pub fn run(
     trip_store: TripStore,
     ride_store: RideStore,
     tracks: TrackStore,
+    motion: MotionTrace,
     args: Args,
 ) -> Result<(), eframe::Error> {
     // The window wraps the whole device, housing and screen and a little backdrop, at `--scale`,
@@ -146,7 +147,7 @@ pub fn run(
         "OBC Simulator",
         options,
         Box::new(move |_cc| {
-            Ok(Box::new(SimGui::new(map, store, trip_store, ride_store, tracks, args)) as Box<dyn eframe::App>)
+            Ok(Box::new(SimGui::new(map, store, trip_store, ride_store, tracks, motion, args)) as Box<dyn eframe::App>)
         }),
     )
 }
@@ -238,6 +239,9 @@ struct SimGui {
     sim_sensors: crate::sim_sensors::SimSensors,
     /// A short status line for the loaded track.
     gpx_label: Option<String>,
+    /// The synthetic accelerometer trace, gated on the GPX playback clock. Empty unless the host
+    /// was started with `--motion`/`--jumps`.
+    motion: MotionTrace,
     /// The last GPX load error, shown in the panel until the next successful load.
     gpx_error: Option<String>,
     /// Set when the Controls window is closed; quits the whole app next frame.
@@ -304,6 +308,7 @@ impl SimGui {
         trip_store: TripStore,
         ride_store: RideStore,
         tracks: TrackStore,
+        motion: MotionTrace,
         args: Args,
     ) -> Self {
         // The map's style table and LOD pyramid, parsed once: the tables every reader borrows.
@@ -412,6 +417,7 @@ impl SimGui {
             compass: SimCompass::default(),
             sim_sensors: crate::sim_sensors::SimSensors::default(),
             gpx_label: None,
+            motion,
             gpx_error: None,
             quit: false,
             backlight,
@@ -528,7 +534,7 @@ impl SimGui {
                         hr: Some(&mut self.sim_sensors.hr),
                         power: Some(&mut self.sim_sensors.power),
                         cadence: Some(&mut self.sim_sensors.cadence),
-                        motion: None,
+                        motion: Some(&mut self.motion),
                     },
                 );
                 self.host.pass(

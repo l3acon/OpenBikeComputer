@@ -36,7 +36,7 @@ use obc_host_core::{
 };
 use obc_host_core::{FlatRideStore as RideStore, RideRepository};
 use obc_host_core::{FlatRouteStore as RouteStore, FlatTripStore as TripStore};
-use obc_replay::{gpx::Track, BaroSensor, GpxPlayer};
+use obc_replay::{gpx::Track, BaroSensor, GpxPlayer, MotionTrace};
 
 /// The sim's factory name, the stand-in for the board's name from its FICR device id.
 const SIM_FACTORY_NAME: &str = "OBC-7A2F";
@@ -103,6 +103,10 @@ struct Args {
     peak_view: Option<peak_view::Preset>,
     /// Preload this GPX track for replay.
     gpx: Option<String>,
+    /// Synthetic accelerometer trace file: `t_ms accel_mg` lines on the playback clock.
+    motion: Option<String>,
+    /// Preset flights `start_ms:duration_ms,...` in place of a trace file.
+    jumps: Option<String>,
     /// With `--gpx --png`, the playback time in seconds to render the fix at. Defaults to the
     /// track midpoint.
     at: Option<f64>,
@@ -228,6 +232,8 @@ impl Default for Args {
             heading: None,
             peak_view: None,
             gpx: None,
+            motion: None,
+            jumps: None,
             at: None,
             script_at: None,
             center: None,
@@ -268,6 +274,36 @@ impl Default for Args {
 }
 
 impl Args {
+    /// The synthetic accelerometer trace from `--motion FILE` or `--jumps PAIRS`. The two are
+    /// alternatives: a file carries an explicit sample stream, while `--jumps` expands clean
+    /// flights with the same generator the replay tests use.
+    fn motion_trace(&self) -> Result<Option<MotionTrace>, String> {
+        match (&self.motion, &self.jumps) {
+            (Some(_), Some(_)) => Err("--motion and --jumps are alternatives".into()),
+            (Some(path), None) => Ok(Some(MotionTrace::load(std::path::Path::new(path))?)),
+            (None, Some(pairs)) => {
+                let mut flights = Vec::new();
+                for pair in pairs.split(',').filter(|pair| !pair.trim().is_empty()) {
+                    let (start, duration) =
+                        pair.trim().split_once(':').ok_or("--jumps format is start_ms:duration_ms,...")?;
+                    let start: u32 =
+                        start.trim().parse().map_err(|_| format!("bad --jumps start `{}`", start.trim()))?;
+                    let duration: u32 =
+                        duration.trim().parse().map_err(|_| format!("bad --jumps duration `{}`", duration.trim()))?;
+                    if duration == 0 {
+                        return Err("--jumps duration must be positive".into());
+                    }
+                    flights.push((start, duration));
+                }
+                if flights.is_empty() {
+                    return Err("--jumps needs at least one start_ms:duration_ms pair".into());
+                }
+                Ok(Some(MotionTrace::jumps(&flights)))
+            }
+            (None, None) => Ok(None),
+        }
+    }
+
     fn replay_range(&self, duration: f64) -> Result<(f64, f64, f64), String> {
         let end = self.at.unwrap_or(duration / 2.0);
         let Some(start) = self.script_at else { return Ok((end, 0.0, end)) };
@@ -562,6 +598,8 @@ fn parse_args_from(args: impl IntoIterator<Item = String>) -> Result<Args, Strin
                 a.peak_view = Some(peak_view::Preset::parse(&it.next().ok_or("--peak-view needs a preset")?)?);
             }
             "--gpx" => a.gpx = Some(it.next().ok_or("--gpx needs a path")?),
+            "--motion" => a.motion = Some(it.next().ok_or("--motion needs a path")?),
+            "--jumps" => a.jumps = Some(it.next().ok_or("--jumps needs start:duration pairs")?),
             "--at" => a.at = Some(it.next().and_then(|s| s.parse().ok()).ok_or("bad --at")?),
             "--script-at" => a.script_at = Some(it.next().and_then(|s| s.parse().ok()).ok_or("bad --script-at")?),
             "--center" => {
@@ -1062,6 +1100,8 @@ Map and output:
 
 Ride and storage fixtures:
   --gpx PATH              Replay a GPX track
+  --motion PATH           Synthetic accelerometer trace (`t_ms accel_mg` lines)
+  --jumps LIST            Synthetic flights `start_ms:duration_ms,...` on the playback clock
   --at SECONDS            GPX playback time for a headless render
   --script-at SECONDS     GPX script position; replay continues from here to --at
   --card PATH             Reopen an existing persistent card without importing files
@@ -1130,6 +1170,13 @@ fn main() {
     }
     let mut args = match parse_args() {
         Ok(a) => a,
+        Err(e) => {
+            eprintln!("error: {e}\n\n{HELP}");
+            std::process::exit(2);
+        }
+    };
+    let mut motion = match args.motion_trace() {
+        Ok(trace) => trace,
         Err(e) => {
             eprintln!("error: {e}\n\n{HELP}");
             std::process::exit(2);
@@ -1612,19 +1659,17 @@ fn main() {
                 let mut plan = {
                     let route = obc_host_core::frame::active_route(&session, stores.routes);
                     let dt = if args.script_at.is_some() { step.min(replay_to - t) } else { step };
-                    let sensors = if demo_on {
+                    let mut sensors = ReplaySensors::default();
+                    if demo_on {
                         let at = p.time() + dt;
                         (demo.cfg.hr_bpm, demo.cfg.power_w) = crate::sim_sensors::demo_effort(at);
                         demo.feed(((at - replay_from) * 1000.0) as u32, 0.0);
-                        ReplaySensors {
-                            hr: Some(&mut demo.hr),
-                            power: Some(&mut demo.power),
-                            cadence: Some(&mut demo.cadence),
-                            motion: None,
-                        }
-                    } else {
-                        ReplaySensors::default()
-                    };
+                        sensors.hr = Some(&mut demo.hr);
+                        sensors.power = Some(&mut demo.power);
+                        sensors.cadence = Some(&mut demo.cadence);
+                    }
+                    // The trace's own timestamps are playback (track) seconds, like `--at`.
+                    sensors.motion = motion.as_mut();
                     let (ride, sensors) = headless_replay_advance(p, &mut baro, dt, replay_from, sensors);
                     replay_clock = ride;
                     host.pass(
@@ -1654,6 +1699,13 @@ fn main() {
                 app.sample_terrain(&mut *elev);
                 t = (t + step).min(replay_to);
             }
+        }
+
+        // A synthetic motion trace exists to be validated: state the ledger the ride accumulated,
+        // so a headless `--png` run is as readable as the window's panel readout.
+        if motion.is_some() {
+            let air = app.recorder.airtime();
+            eprintln!("air time: {} jumps, {} ms total, {} ms longest", air.jumps, air.total_ms, air.max_ms);
         }
 
         if let Some(script) = &args.script_after {
@@ -1798,7 +1850,7 @@ fn main() {
     }
 
     // Interactive: hand the map to the eframe host window.
-    if let Err(e) = gui::run(map, routes, trips, rides, tracks, args) {
+    if let Err(e) = gui::run(map, routes, trips, rides, tracks, motion.unwrap_or_default(), args) {
         eprintln!("gui error: {e}");
         std::process::exit(1);
     }
@@ -1848,6 +1900,19 @@ mod cli_tests {
         assert_eq!(parse_range("100", "100").unwrap(), (100.0, 100.0, 100.0));
         assert_eq!(parse(&[]).unwrap().replay_range(100.0).unwrap(), (50.0, 0.0, 50.0));
         assert_eq!(parse(&["--at", "75"]).unwrap().replay_range(100.0).unwrap(), (75.0, 0.0, 75.0));
+    }
+
+    #[test]
+    fn jumps_build_a_trace_and_reject_bad_pairs() {
+        let args = parse(&["--jumps", "1000:500, 3000:400"]).unwrap();
+        let trace = args.motion_trace().unwrap().unwrap();
+        assert_eq!(trace.remaining().first().unwrap().t_ms, 990);
+        assert_eq!(trace.remaining().last().unwrap().t_ms, 3410);
+        assert!(parse(&["--jumps", "1000"]).unwrap().motion_trace().is_err());
+        assert!(parse(&["--jumps", "1000:0"]).unwrap().motion_trace().is_err());
+        assert!(parse(&["--jumps", "nope:5"]).unwrap().motion_trace().is_err());
+        assert!(parse(&["--motion", "trace.txt", "--jumps", "1:2"]).unwrap().motion_trace().is_err());
+        assert!(parse(&[]).unwrap().motion_trace().unwrap().is_none());
     }
 
     #[test]
@@ -1988,6 +2053,8 @@ mod cli_tests {
             "--heading",
             "--peak-view",
             "--gpx",
+            "--motion",
+            "--jumps",
             "--at",
             "--script-at",
             "--center",

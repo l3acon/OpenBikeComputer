@@ -497,6 +497,19 @@ impl SimGui {
             if ui.add(egui::Slider::new(&mut speed, 1.0..=10.0).suffix("×")).changed() {
                 player.set_speed(speed);
             }
+
+            // The accelerometer trace's ledger, read from the same recorder the device's ride
+            // owns. Shown only when a trace is loaded, so a plain replay grows no dead readout.
+            if !self.motion.is_empty() {
+                let air = self.app.recorder.airtime();
+                ui.separator();
+                ui.label(format!(
+                    "Air time: {} jumps · {:.1} s total · {:.0} ms longest",
+                    air.jumps,
+                    air.total_ms as f32 / 1000.0,
+                    air.max_ms as f32
+                ));
+            }
         } else {
             ui.label("track has no duration to replay");
         }

@@ -32,6 +32,31 @@ impl MotionTrace {
         MotionTrace { samples, next: 0, now_ms: 0 }
     }
 
+    /// Parse `t_ms accel_mg` lines. Blank lines and `#` comments are ignored.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let mut samples = Vec::new();
+        for (index, line) in text.lines().enumerate() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let mut fields = line.split_whitespace();
+            let (t, accel) = (fields.next().unwrap_or(""), fields.next().unwrap_or(""));
+            if fields.next().is_some() || t.is_empty() || accel.is_empty() {
+                return Err(format!("line {}: expected t_ms accel_mg", index + 1));
+            }
+            let t_ms = t.parse().map_err(|_| format!("line {}: bad t_ms", index + 1))?;
+            let accel_mg = accel.parse().map_err(|_| format!("line {}: bad accel_mg", index + 1))?;
+            samples.push(sample(t_ms, accel_mg));
+        }
+        Ok(Self::new(samples))
+    }
+
+    pub fn load(path: &std::path::Path) -> Result<Self, String> {
+        let text = std::fs::read_to_string(path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+        Self::parse(&text)
+    }
+
     /// Build a trace of clean flights: rest before the takeoff, free fall through the flight, an
     /// impact on landing and rest after it. Each pair is `(start_ms, duration_ms)`.
     pub fn jumps(flights: &[(u32, u32)]) -> Self {
@@ -61,6 +86,11 @@ impl MotionTrace {
     /// The samples that are still waiting to be drained.
     pub fn remaining(&self) -> &[MotionSample] {
         &self.samples[self.next..]
+    }
+
+    /// Whether the trace carries no samples at all, so a host can skip the readout.
+    pub fn is_empty(&self) -> bool {
+        self.samples.is_empty()
     }
 }
 
@@ -112,5 +142,13 @@ mod tests {
     fn samples_from_a_new_trace_are_in_time_order() {
         let trace = MotionTrace::new(vec![sample(300, REST_MG), sample(100, FREE_FALL_MG)]);
         assert_eq!(trace.remaining(), [sample(100, FREE_FALL_MG), sample(300, REST_MG)]);
+    }
+
+    #[test]
+    fn a_trace_file_skips_comments_and_reports_a_bad_line() {
+        let trace = MotionTrace::parse("# a jump\n\n0 1000\n100 100\n").unwrap();
+        assert_eq!(trace.remaining(), [sample(0, REST_MG), sample(100, FREE_FALL_MG)]);
+        assert!(MotionTrace::parse("0 1000\n10 nope\n").unwrap_err().contains("line 2"));
+        assert!(MotionTrace::parse("0 1000 7\n").is_err());
     }
 }
