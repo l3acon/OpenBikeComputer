@@ -349,6 +349,18 @@ cannot be dismissed before pairing ends.
 The route processor supplies the climb segments and their profiles. Climb joins the riding views
 only while a climb is active.
 
+### Park mode
+
+Park mode is a Ride settings switch for lift-served days. With it on, the recorder recognises a
+lift from a sustained straight ascent at lift speed; a fresh cadence or power reading vetoes the
+guess when the rider is pedalling. A lift's metres are left out of `Climbed`; descent, distance,
+moving time, the recorded track and the elevation profile stay as recorded. The lifted ascent is
+still visible in the track and profile.
+
+The Lift row at the top of the ride context sheet (Down + Back) shows whether a lift is active and
+lets the rider mark or clear one by hand. Clearing a false lift restores its ascent and waits for a
+descent before automatic detection runs again. Park mode is off by default.
+
 ### Waypoints
 
 <figure class="fig">

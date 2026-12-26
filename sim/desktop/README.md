@@ -122,6 +122,10 @@ navigation nor recording. `--script-at 30 --at 120` runs the script at second 30
 90 seconds of motion. Both positions must be in the track, and the endpoint cannot be earlier.
 Use `T` after you start a route and before you open a route action.
 
+For sensor and motion replay, `--motion FILE` feeds accelerometer magnitude samples and
+`--jumps LIST` synthesises clean flights on the playback clock. `--park-mode` turns on park mode,
+so a lift-shaped climb in the replayed track is recognised and left out of the Climbed total.
+
 ## Journey diagnostics
 
 Add `--diagnostics PATH` to a headless `--png` run to write a JSONL trace:
