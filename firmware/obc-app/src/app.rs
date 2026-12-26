@@ -578,6 +578,8 @@ impl App {
         // render later against the map-plane clock, which is GPX-playback time in the simulator
         // and would blank them to `--` seconds into a replay.
         self.recorder.note_sensor_clock(now_ms);
+        // Park mode is a settings row; Recorder owns the lift ledger its toggle gates.
+        self.recorder.set_park_mode(self.settings.park_mode);
         // A paused rider stops the totals without ending the session, so Recorder is told, not
         // asked.
         let riding = self.activity.mode == Mode::Riding;
@@ -2391,6 +2393,14 @@ impl App {
                 Some(&crate::screen::context_drawer::ASSISTANT_RESUME)
             } else if matches!(s, Screen::WhatsNext(_)) && self.ui.ahead.page != crate::whats_next::Page::Timeline {
                 None
+            } else if self.settings.park_mode && self.recorder.recording() {
+                match s {
+                    Screen::Map(_) => Some(&crate::screen::context_drawer::MAP_PARK),
+                    Screen::Statistics(_) | Screen::Climb(_) | Screen::RideControl(_) => {
+                        Some(&crate::screen::context_drawer::RIDE_PARK)
+                    }
+                    _ => s.context(),
+                }
             } else {
                 s.context()
             }
@@ -7382,5 +7392,26 @@ mod tests {
         assert!(!app.dfu_installing_card_up(), "the spinner is not the installing card");
         app.post_dfu_landing(DfuLanding::InstallBegan);
         assert!(app.dfu_installing_card_up());
+    }
+    #[test]
+    fn park_mode_offers_the_lift_override_only_during_a_recorded_ride() {
+        use crate::screen::context_drawer::{ContextAction, ContextToggle};
+        let mut app = App::new(AppState::new(0, 0, 1.0));
+        app.recorder.test_open();
+        app.settings.park_mode = true;
+        assert_eq!(
+            app.base_context().unwrap().rows[0].action,
+            ContextAction::Toggle(ContextToggle::ParkLift),
+            "the map's park context leads with the live lift override"
+        );
+        app.settings.park_mode = false;
+        assert_eq!(app.base_context().unwrap().rows[0].action, ContextAction::Assistant);
+        app.settings.park_mode = true;
+        app.recorder.test_close();
+        assert_eq!(
+            app.base_context().unwrap().rows[0].action,
+            ContextAction::Assistant,
+            "no open ride means no lift to override"
+        );
     }
 }

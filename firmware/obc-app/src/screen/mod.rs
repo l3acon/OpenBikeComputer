@@ -328,6 +328,7 @@ impl Ctx<'_> {
             navigation: self.navigator.route_state(),
             settings: self.settings,
             recording: self.recorder.recording(),
+            lift_active: self.recorder.lift_active(),
         }
     }
 }
@@ -539,6 +540,7 @@ impl Render<'_> {
             navigation: self.navigation,
             settings: self.settings,
             recording: self.recording,
+            lift_active: self.recorder.lift_active(),
         }
     }
 
@@ -1233,7 +1235,9 @@ impl Screen {
             Screen::Arrival(s) => s.selection_is_guarded(route_ids),
             Screen::Reset(s) => s.hold_fill_active(),
             Screen::StatFields(s) => s.selection_is_deletable(settings),
-            Screen::Connections(s) => s.selection_is_guarded(&ContextFacts { state, navigation, settings, recording }),
+            Screen::Connections(s) => {
+                s.selection_is_guarded(&ContextFacts { state, navigation, settings, recording, lift_active: false })
+            }
             Screen::QuickDrawer(s) => s.selection_is_guarded(),
             Screen::Sensors(s) => s.selection_is_guarded(settings),
             Screen::RouteOverview(s) => s.selection_is_guarded(navigation, recording, route_ids),

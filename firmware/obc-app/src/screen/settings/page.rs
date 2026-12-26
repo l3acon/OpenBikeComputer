@@ -106,6 +106,7 @@ pub(crate) static RIDE = Menu {
         door(Msg::RideFields, Door::StatFields),
         value(Msg::RidePages, ContextValue::StatCycle),
         value(Msg::RideClimb, ContextValue::ClimbMode),
+        toggle(Msg::RideParkMode, ContextToggle::ParkMode),
         value(Msg::RideWaypoints, ContextValue::WaypointMode),
         value(Msg::RideBikeType, ContextValue::BikeProfile),
         value(Msg::RideMaxHr, ContextValue::MaxHr),
@@ -503,7 +504,7 @@ mod tests {
 
     fn facts<'a>(state: &'a AppState, settings: &'a Settings) -> ContextFacts<'a> {
         const IDLE: crate::navigator::RouteState = crate::navigator::RouteState::new();
-        ContextFacts { state, navigation: &IDLE, settings, recording: false }
+        ContextFacts { state, navigation: &IDLE, settings, recording: false, lift_active: false }
     }
 
     #[test]
@@ -586,6 +587,12 @@ mod tests {
         let t = run(&mut ride, &mut st, &mut s, Gesture::Press);
         assert!(matches!(t, Transition::Push(Screen::ContextDrawer(_))), "the Climb row opens its editor as a sheet");
         assert_eq!(s.climb_mode, ClimbMode::Auto, "opening commits nothing");
+
+        // The Park mode switch sits after the Climb editor and flips in place too.
+        run(&mut ride, &mut st, &mut s, Gesture::Step(1));
+        assert!(!s.park_mode);
+        assert!(matches!(run(&mut ride, &mut st, &mut s, Gesture::Press), Transition::None));
+        assert!(s.park_mode, "press flips the park-mode switch");
 
         let mut power = SettingsPage::new(&POWER);
         run(&mut power, &mut st, &mut s, Gesture::Step(1));

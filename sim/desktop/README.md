@@ -173,6 +173,7 @@ when its capability was intentionally removed.
 | `--gpx FILE` | Loads a track, paused at its first point |
 | `--motion FILE` | Feeds a synthetic accelerometer trace (`t_ms accel_mg` per line) on the playback clock |
 | `--jumps LIST` | Feeds clean synthetic flights `start_ms:duration_ms,...` instead of a trace |
+| `--park-mode` | Enables park mode, so automatically detected lift ascent is left out of the Climbed total |
 | `--script-after TOKENS` | Applies device input after GPX replay; keeps the final position and ride clock |
 | `--diagnostics PATH` | Writes a JSONL trace of a headless `--png` run; the file must be new and different from the PNG |
 | token `f` | Draws one preparation frame; lets background work finish |

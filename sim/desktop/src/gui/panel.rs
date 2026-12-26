@@ -510,6 +510,17 @@ impl SimGui {
                     air.max_ms as f32
                 ));
             }
+
+            // Park mode's live state, so a lift detected (or overridden) during replay is visible
+            // beside the track controls.
+            if self.app.settings().park_mode {
+                ui.separator();
+                ui.label(format!(
+                    "Park mode · Lift: {} · Climbed {:.0} m",
+                    if self.app.recorder.lift_active() { "on" } else { "off" },
+                    self.app.recorder.climb_m()
+                ));
+            }
         } else {
             ui.label("track has no duration to replay");
         }

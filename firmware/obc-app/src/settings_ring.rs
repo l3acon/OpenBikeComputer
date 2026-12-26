@@ -132,7 +132,11 @@ mod tests {
                         tear[at + cut..line + LINE].fill(byte);
                     }
                     let previous = (n > 0).then(|| saved(n));
-                    assert_eq!(load(&tear), previous, "save {n} torn at byte {cut} ({torn:?})");
+                    // If the untouched suffix happens to match the rest of the new record
+                    // (e.g. the old byte equals the new CRC byte), the record is complete and
+                    // loads the new settings; every other cut must leave the previous save.
+                    let expected = if tear[at..at + RECORD_LEN] == record { Some(saved(n + 1)) } else { previous };
+                    assert_eq!(load(&tear), expected, "save {n} torn at byte {cut} ({torn:?})");
                 }
             }
             area[at..at + RECORD_LEN].copy_from_slice(&record);

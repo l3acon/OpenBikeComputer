@@ -107,6 +107,8 @@ struct Args {
     motion: Option<String>,
     /// Preset flights `start_ms:duration_ms,...` in place of a trace file.
     jumps: Option<String>,
+    /// Enable park mode: automatically detected lift ascent is left out of the Climbed total.
+    park_mode: bool,
     /// With `--gpx --png`, the playback time in seconds to render the fix at. Defaults to the
     /// track midpoint.
     at: Option<f64>,
@@ -234,6 +236,7 @@ impl Default for Args {
             gpx: None,
             motion: None,
             jumps: None,
+            park_mode: false,
             at: None,
             script_at: None,
             center: None,
@@ -600,6 +603,7 @@ fn parse_args_from(args: impl IntoIterator<Item = String>) -> Result<Args, Strin
             "--gpx" => a.gpx = Some(it.next().ok_or("--gpx needs a path")?),
             "--motion" => a.motion = Some(it.next().ok_or("--motion needs a path")?),
             "--jumps" => a.jumps = Some(it.next().ok_or("--jumps needs start:duration pairs")?),
+            "--park-mode" => a.park_mode = true,
             "--at" => a.at = Some(it.next().and_then(|s| s.parse().ok()).ok_or("bad --at")?),
             "--script-at" => a.script_at = Some(it.next().and_then(|s| s.parse().ok()).ok_or("bad --script-at")?),
             "--center" => {
@@ -1102,6 +1106,7 @@ Ride and storage fixtures:
   --gpx PATH              Replay a GPX track
   --motion PATH           Synthetic accelerometer trace (`t_ms accel_mg` lines)
   --jumps LIST            Synthetic flights `start_ms:duration_ms,...` on the playback clock
+  --park-mode             Park mode: lift ascent stays out of the Climbed total
   --at SECONDS            GPX playback time for a headless render
   --script-at SECONDS     GPX script position; replay continues from here to --at
   --card PATH             Reopen an existing persistent card without importing files
@@ -1383,6 +1388,7 @@ fn main() {
             || args.lang.is_some()
             || args.stat_fields.is_some()
             || args.sensors.is_some()
+            || args.park_mode
         {
             let mut settings =
                 if args.fresh { obc_app::settings::Settings::FACTORY } else { obc_app::settings::Settings::default() };
@@ -1391,6 +1397,9 @@ fn main() {
             }
             if let Some(lang) = args.lang {
                 settings.language = lang;
+            }
+            if args.park_mode {
+                settings.park_mode = true;
             }
             // `--sensors demo`: set the rider's limits and pin the sensor tiles onto the visible
             // Statistics page, replacing the default six, so the snapshot shows them in their zones.
@@ -1707,6 +1716,14 @@ fn main() {
             let air = app.recorder.airtime();
             eprintln!("air time: {} jumps, {} ms total, {} ms longest", air.jumps, air.total_ms, air.max_ms);
         }
+        if args.park_mode {
+            let stats = app.ride_stats();
+            eprintln!(
+                "park mode: {} m climbed, lift {}",
+                stats.climb_m,
+                if app.recorder.lift_active() { "on" } else { "off" }
+            );
+        }
 
         if let Some(script) = &args.script_after {
             script_now = headless_script::Session {
@@ -1903,6 +1920,12 @@ mod cli_tests {
     }
 
     #[test]
+    fn park_mode_is_a_boolean_flag() {
+        assert!(parse(&["--park-mode"]).unwrap().park_mode);
+        assert!(!parse(&[]).unwrap().park_mode);
+    }
+
+    #[test]
     fn jumps_build_a_trace_and_reject_bad_pairs() {
         let args = parse(&["--jumps", "1000:500, 3000:400"]).unwrap();
         let trace = args.motion_trace().unwrap().unwrap();
@@ -2055,6 +2078,7 @@ mod cli_tests {
             "--gpx",
             "--motion",
             "--jumps",
+            "--park-mode",
             "--at",
             "--script-at",
             "--center",

@@ -115,4 +115,42 @@ mod tests {
         }
         assert_eq!(app.recorder.airtime(), AirtimeStats { jumps: 2, total_ms: 900, max_ms: 500 });
     }
+    /// A straight 30 s climb followed by a 15 s descent, sampled every second. At ~2.8 m/s with a
+    /// steady 1 m/s rise it is what a chairlift looks like to the barometer and GPS.
+    fn lift_track() -> Track {
+        let points = (0..=45)
+            .map(|t| {
+                let (lat, ele) = if t <= 30 {
+                    (46_700_000 + 25 * t, 100.0 + t as f32)
+                } else {
+                    (46_700_000 + 25 * t, 130.0 - (t - 30) as f32)
+                };
+                TrackPoint { lat, lon: 8_200_000, ele: Some(ele), t: t as f64 }
+            })
+            .collect();
+        Track { points }
+    }
+
+    fn replay_lift(park_mode: bool) -> App {
+        let mut player = GpxPlayer::new(lift_track());
+        player.play();
+        let mut baro = BaroSensor::new();
+        let mut app = App::new(AppState::new(0, 0, 1.0));
+        app.set_settings(obc_app::Settings { park_mode, ..obc_app::Settings::default() });
+        for _ in 0..90 {
+            let (ride, sensors) = replay_advance(&mut player, &mut baro, None, 0.5, ReplaySensors::default());
+            app.tick(ride, sensors, None);
+        }
+        app
+    }
+
+    #[test]
+    fn park_mode_keeps_a_lifts_ascent_out_of_the_rides_climb() {
+        let parked = replay_lift(true);
+        assert_eq!(parked.recorder.climb_m(), 0.0, "the lift's climb is excluded");
+        assert!(!parked.recorder.lift_active(), "the descent ended the lift");
+        let normal = replay_lift(false);
+        assert!(normal.recorder.climb_m() > 20.0, "without park mode the same track climbs");
+        assert_eq!(parked.recorder.climb_m(), 0.0, "and park mode is what made the difference");
+    }
 }

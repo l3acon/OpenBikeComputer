@@ -92,6 +92,8 @@ pub(crate) struct ContextFacts<'a> {
     pub settings: &'a Settings,
     /// Whether a ride is open, at the level [`RecorderMachine`](crate::RecorderMachine) reports.
     pub recording: bool,
+    /// Whether the park-mode detector currently flags a lift, so the override row shows its state.
+    pub lift_active: bool,
 }
 
 /// A typed value a row edits in the nested editor. The binding owns where the value lives, how
@@ -357,6 +359,10 @@ pub enum ContextToggle {
     PowerSaver,
     BleEnabled,
     KeyTones,
+    /// The Ride settings page's park-mode switch.
+    ParkMode,
+    /// The park lift override row: shows whether a lift is active and flips the recorder's state.
+    ParkLift,
 }
 
 impl ContextToggle {
@@ -375,6 +381,8 @@ impl ContextToggle {
             ContextToggle::PowerSaver => f.settings.power_saver,
             ContextToggle::BleEnabled => f.settings.ble_enabled,
             ContextToggle::KeyTones => f.settings.key_tones,
+            ContextToggle::ParkMode => f.settings.park_mode,
+            ContextToggle::ParkLift => f.lift_active,
         }
     }
 
@@ -382,6 +390,11 @@ impl ContextToggle {
     /// and a later flip supersedes an in-flight older revision, so three of them cannot queue three
     /// competing writes.
     pub(crate) fn flip(self, cx: &mut Ctx) {
+        if self == ContextToggle::ParkLift {
+            // A live ride toggle: the recorder owns the lift ledger, not Settings.
+            cx.recorder.toggle_lift();
+            return;
+        }
         let s = &mut *cx.settings;
         match self {
             ContextToggle::MapPeaks => s.map_peaks = !s.map_peaks,
@@ -395,6 +408,8 @@ impl ContextToggle {
             ContextToggle::PowerSaver => s.power_saver = !s.power_saver,
             ContextToggle::BleEnabled => s.ble_enabled = !s.ble_enabled,
             ContextToggle::KeyTones => s.key_tones = !s.key_tones,
+            ContextToggle::ParkMode => s.park_mode = !s.park_mode,
+            ContextToggle::ParkLift => unreachable!("handled above"),
         }
     }
 }
@@ -577,6 +592,28 @@ pub static RIDE = ContextMenu {
 /// test, so a rider reaches the same actions by the same steps from either screen.
 pub static MAP = ContextMenu {
     rows: &[
+        ContextRow { label: Msg::AssistantTitle, action: ContextAction::Assistant },
+        ContextRow { label: Msg::RideContextDetour, action: ContextAction::Detour },
+        ContextRow { label: Msg::MenuRoutes, action: ContextAction::Routes },
+        ContextRow { label: Msg::MapContextMapDisplay, action: ContextAction::MapDisplay },
+    ],
+};
+
+/// The ride context while park mode is on: the Lift override sits first, so one press from the
+/// chord can mark or clear a lift. The remaining rows are [`RIDE`]'s, in the same order.
+pub static RIDE_PARK = ContextMenu {
+    rows: &[
+        ContextRow { label: Msg::RideContextLift, action: ContextAction::Toggle(ContextToggle::ParkLift) },
+        ContextRow { label: Msg::AssistantTitle, action: ContextAction::Assistant },
+        ContextRow { label: Msg::RideContextDetour, action: ContextAction::Detour },
+        ContextRow { label: Msg::MenuRoutes, action: ContextAction::Routes },
+    ],
+};
+
+/// The map's park context: [`RIDE_PARK`] plus the map-display door, as [`MAP`] extends [`RIDE`].
+pub static MAP_PARK = ContextMenu {
+    rows: &[
+        ContextRow { label: Msg::RideContextLift, action: ContextAction::Toggle(ContextToggle::ParkLift) },
         ContextRow { label: Msg::AssistantTitle, action: ContextAction::Assistant },
         ContextRow { label: Msg::RideContextDetour, action: ContextAction::Detour },
         ContextRow { label: Msg::MenuRoutes, action: ContextAction::Routes },
@@ -1134,6 +1171,7 @@ mod tests {
                 navigation: self.navigator.route_state(),
                 settings: &self.settings,
                 recording: self.recorder.recording(),
+                lift_active: self.recorder.lift_active(),
             }
         }
     }
@@ -1164,6 +1202,41 @@ mod tests {
         let mut d = drawer();
         w.press(&mut d, Gesture::Step(2));
         assert!(matches!(w.press(&mut d, Gesture::Press), Transition::Replace(Screen::RouteMenu(_))));
+    }
+
+    /// Park mode replaces the ride menu with a variant whose first row is the live Lift override;
+    /// every other row is the ordinary ride menu in the same order, and the Map keeps its extra
+    /// display door.
+    #[test]
+    fn the_park_tables_add_the_lift_override_and_keep_the_shared_rows() {
+        for (park, plain, extra_map_door) in [(&RIDE_PARK, &RIDE, false), (&MAP_PARK, &MAP, true)] {
+            assert_eq!(park.rows[0].action, ContextAction::Toggle(ContextToggle::ParkLift));
+            for (p, r) in park.rows[1..].iter().zip(plain.rows) {
+                let same = t(p.label, Language::En) == t(r.label, Language::En) && p.action == r.action;
+                if extra_map_door && r.action == ContextAction::MapDisplay {
+                    assert!(same, "the map display door stays last");
+                } else {
+                    assert!(same, "the remaining rows must match the ordinary menu");
+                }
+            }
+            assert_eq!(park.rows.len(), plain.rows.len() + 1);
+        }
+        assert_eq!(MAP_PARK.rows.last().unwrap().action, ContextAction::MapDisplay);
+    }
+
+    #[test]
+    fn the_lift_row_marks_and_clears_a_live_lift() {
+        let mut w = World::riding();
+        w.settings.park_mode = true;
+        w.recorder.set_park_mode(true);
+        w.recorder.record_altitude(100.0, true);
+        w.recorder.record_fix(obc_ports::Fix::at(46_700_000, 8_541_000), 0, true);
+        let mut d = ContextDrawerScreen::opening(&RIDE_PARK, Language::En);
+        assert!(!w.recorder.lift_active());
+        assert!(matches!(w.press(&mut d, Gesture::Press), Transition::None));
+        assert!(w.recorder.lift_active(), "the override marks a lift for the recorder");
+        assert!(matches!(w.press(&mut d, Gesture::Press), Transition::None));
+        assert!(!w.recorder.lift_active(), "and clearing it leaves the detector in ground");
     }
 
     #[test]

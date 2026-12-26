@@ -310,6 +310,7 @@ impl App {
                     navigation: self.navigator.route_state(),
                     settings: self.settings(),
                     recording: self.recorder.recording(),
+                    lift_active: self.recorder.lift_active(),
                 });
                 Some(DrawerKey { page, selected, staged, committed, enabled })
             }

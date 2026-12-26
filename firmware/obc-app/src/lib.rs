@@ -53,6 +53,7 @@ mod map_icons;
 pub mod metadata;
 pub mod navigator;
 pub mod next_ahead;
+pub mod park;
 pub mod peak_view;
 pub mod photo;
 pub(crate) mod placement;

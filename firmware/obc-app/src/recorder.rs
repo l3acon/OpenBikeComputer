@@ -24,6 +24,7 @@ use crate::altitude::AltitudeFusion;
 use crate::breadcrumb::Breadcrumb;
 use crate::device_core::{OperationToken, RecorderTag, TokenSource};
 use crate::effort::{Effort, EffortLimits, Gauge, Metric, Reading};
+use crate::park::{pedalling, LiftDetector, LiftEvent, LiftSample};
 use crate::placement::define_placement_constructors;
 
 use crate::CatalogObjectId;
@@ -436,6 +437,18 @@ pub struct RecorderMachine {
     /// Dead-banded barometric climb — the `climbed` stat. The same hysteresis integrator the route
     /// converter uses, so an on-route ride lands near the route's precomputed ascent.
     climb: DeadBand<f32>,
+    /// Park mode is on: lift ascent is subtracted from [`climb`](Self::climb) in the reported total.
+    park_mode: bool,
+    /// The lift detector, fed one GPS-rate sample per riding fix while park mode is on.
+    lift: LiftDetector,
+    /// Barometric ascent (m) attributed to lifts, subtracted from `climb` by [`climb_m`](Self::climb_m).
+    /// The dead-band itself stays untouched, so descent, the processed elevation and route climbing
+    /// are all unchanged.
+    lift_ascent_m: f32,
+    /// Exclusion accrued by the lift currently open, restored when the rider clears it.
+    lift_segment_m: f32,
+    /// The raw `climb.ascent()` the active lift exclusion has already accounted for.
+    lift_raw_mark: f32,
     /// Latest barometric altitude (m), stamped onto each staged [`TrackPoint`]'s elevation.
     last_alt: Option<f32>,
     /// The map-referenced altimeter: the slow estimate of the barometer's absolute offset, fed one
@@ -526,6 +539,11 @@ impl RecorderMachine {
             last_fix: None,
             last_ms: None,
             climb: DeadBand::new(),
+            park_mode: false,
+            lift: LiftDetector::new(),
+            lift_ascent_m: 0.0,
+            lift_segment_m: 0.0,
+            lift_raw_mark: 0.0,
             last_alt: None,
             altitude: AltitudeFusion::new(),
             segment_break: false,
@@ -911,6 +929,79 @@ impl RecorderMachine {
         self.airtime.push(sample)
     }
 
+    /// Turn park mode on or off. Switching either way clears the lift ledger: off restores every
+    /// lift already excluded this ride, and on starts detecting from here.
+    pub(crate) fn set_park_mode(&mut self, on: bool) {
+        if self.park_mode == on {
+            return;
+        }
+        self.park_mode = on;
+        self.clear_lift();
+    }
+
+    /// Whether the detector currently considers the rider on a lift.
+    pub fn lift_active(&self) -> bool {
+        self.lift.active()
+    }
+
+    /// Rider override for the current lift: mark one now, or clear the active one. Only park mode
+    /// while a ride is open has a lift to toggle.
+    pub(crate) fn toggle_lift(&mut self) {
+        if !self.park_mode || !self.recording() {
+            return;
+        }
+        let was_active = self.lift.active();
+        if was_active {
+            self.accrue_lift();
+        }
+        let event = self.lift.toggle();
+        self.apply_lift_event(was_active, event);
+    }
+
+    /// Drop the detector and every excluded metre, e.g. on a session edge or with park mode off.
+    fn clear_lift(&mut self) {
+        self.lift.reset();
+        self.lift_ascent_m = 0.0;
+        self.lift_segment_m = 0.0;
+        self.lift_raw_mark = 0.0;
+    }
+
+    /// Fold any raw dead-band ascent booked since the last sync into the active lift exclusion.
+    fn accrue_lift(&mut self) {
+        let raw = self.climb.ascent();
+        let delta = raw - self.lift_raw_mark;
+        if delta > 0.0 {
+            self.lift_ascent_m += delta;
+            self.lift_segment_m += delta;
+        }
+        self.lift_raw_mark = raw;
+    }
+
+    fn apply_lift_event(&mut self, was_active: bool, event: LiftEvent) {
+        match event {
+            LiftEvent::None => {}
+            LiftEvent::LiftStarted => {
+                self.lift_raw_mark = self.climb.ascent();
+                self.lift_segment_m = 0.0;
+            }
+            LiftEvent::LiftEnded => {
+                if was_active {
+                    self.accrue_lift();
+                }
+                self.lift_segment_m = 0.0;
+                self.lift_raw_mark = self.climb.ascent();
+            }
+            LiftEvent::LiftCleared => {
+                if was_active {
+                    self.accrue_lift();
+                }
+                self.lift_ascent_m = (self.lift_ascent_m - self.lift_segment_m).max(0.0);
+                self.lift_segment_m = 0.0;
+                self.lift_raw_mark = self.climb.ascent();
+            }
+        }
+    }
+
     /// Integrate one barometric altitude sample into the climbed total, dead-banded so sensor noise
     /// does not inflate it. `riding` is false while paused or idle: the reference is dropped so an
     /// altitude change during the pause is not booked on resume.
@@ -927,6 +1018,9 @@ impl RecorderMachine {
             return;
         }
         self.climb.push(alt_m);
+        if self.lift.active() {
+            self.accrue_lift();
+        }
     }
 
     /// Feed one terrain sample taken at the current GPS fix into the map-referenced altimeter. It
@@ -947,7 +1041,23 @@ impl RecorderMachine {
     /// Returns `true` when the staging buffer was full and the log lost a sample, which raises the
     /// recording warning.
     pub(crate) fn record_fix(&mut self, fix: Fix, now_ms: u32, riding: bool) -> bool {
-        let motion = self.integrate(fix, now_ms, riding && self.pending != Some(RecorderIntent::Save));
+        let live = riding && self.pending != Some(RecorderIntent::Save);
+        if live && self.park_mode {
+            if let Some(alt_m) = self.last_alt {
+                let was_active = self.lift.active();
+                let sample = LiftSample {
+                    t_ms: now_ms,
+                    alt_m,
+                    lat: fix.lat,
+                    lon: fix.lon,
+                    speed_mps: fix.speed_mps.unwrap_or(0.0),
+                    pedalling: pedalling(self.live_cadence(now_ms), self.live_power(now_ms)),
+                };
+                let event = self.lift.observe(sample);
+                self.apply_lift_event(was_active, event);
+            }
+        }
+        let motion = self.integrate(fix, now_ms, live);
         if !motion.log {
             return false;
         }
@@ -1063,6 +1173,7 @@ impl RecorderMachine {
         self.cadence_ms = 0;
         self.energy_j = None;
         self.airtime.reset();
+        self.clear_lift();
     }
 
     /// The ride's jump ledger.
@@ -1086,9 +1197,10 @@ impl RecorderMachine {
         (self.moving_s > 0.0).then(|| self.moving_m / self.moving_s * 3.6)
     }
 
-    /// Climb actually done (m) — barometric and dead-banded — the `climbed` stat.
+    /// Climb actually done (m) — barometric and dead-banded, minus any lift ascent park mode excluded
+    /// — the `climbed` stat.
     pub fn climb_m(&self) -> f32 {
-        self.climb.ascent()
+        (self.climb.ascent() - self.lift_ascent_m).max(0.0)
     }
 
     /// The raw barometric elevation (m): the latest altimeter sample, or `None` before the first.
@@ -1219,7 +1331,7 @@ impl RecorderMachine {
             distance_m: self.ridden_m as u32, // float→int casts saturate
             moving_time_s: self.moving_s as u32,
             avg_speed_cms: if self.moving_s > 0.0 { (self.moving_m / self.moving_s * 100.0) as u16 } else { 0 },
-            climb_m: self.climb.ascent() as u16,
+            climb_m: self.climb_m() as u16,
             descent_m: self.climb.descent() as u16,
             unix_at_anchor: self.clock.unix_at_anchor,
             anchor_ms: self.clock.anchor_ms,
@@ -1245,7 +1357,7 @@ impl RecorderMachine {
             ridden_m: self.ridden_m,
             moving_m: self.moving_m,
             moving_s: self.moving_s,
-            climb_m: self.climb.ascent(),
+            climb_m: self.climb_m(),
             descent_m: self.climb.descent(),
             hr_ms_sum: self.hr_ms_sum,
             hr_ms: self.hr_ms,
@@ -1282,6 +1394,9 @@ impl RecorderMachine {
         self.energy_j = state.energy_j;
         // The checkpoint carries no jump ledger, so the continued ride starts one of its own.
         self.airtime.reset();
+        // The checkpoint carries the reported climb (lifts already excluded), so the raw dead-band
+        // resumes from that figure and the lift ledger starts empty.
+        self.clear_lift();
     }
 }
 
@@ -1330,6 +1445,11 @@ impl RecorderMachine {
             last_fix,
             last_ms,
             climb: _,
+            park_mode,
+            lift: _,
+            lift_ascent_m: _,
+            lift_segment_m: _,
+            lift_raw_mark: _,
             last_alt,
             altitude: _,
             segment_break,
@@ -1365,6 +1485,7 @@ impl RecorderMachine {
         assert!(samples.is_empty(), "no sample is waiting to be written");
         assert_eq!(*clock, FooterClock::default(), "no pass has stamped a footer anchor");
         assert!(last_fix.is_none() && last_ms.is_none() && last_alt.is_none(), "no fix and no altitude");
+        assert!(!*park_mode && !self.lift.active(), "park mode is off and no lift is tracked");
         assert!(!*segment_break, "no gap to break a segment across");
         assert!(hr_last.is_none() && power_last.is_none() && cadence_last.is_none(), "no strap has reported");
         assert_eq!(*origin, RideOrigin::default(), "no ride has started");
@@ -1384,6 +1505,9 @@ impl RecorderMachine {
         assert_eq!((self.avg_power(), self.max_power()), (None, None), "no power summary");
         assert_eq!(self.avg_cadence(), None, "no cadence summary");
         assert_eq!(self.airtime(), AirtimeStats::default(), "no air time");
+        assert_eq!(self.lift_ascent_m, 0.0, "no lift ascent excluded");
+        assert_eq!(self.lift_segment_m, 0.0, "and no open lift segment");
+        assert!(!self.lift.active(), "and no lift in progress");
         // The integration anchors, which no accessor above reads: a fresh ride that kept them
         // would credit itself with the step from the previous ride's last fix.
         assert!(self.last_fix.is_none() && self.last_ms.is_none(), "no anchor to integrate against");
@@ -2275,6 +2399,122 @@ mod tests {
 
         rec.record_fix(Fix::at(BASE_LAT, LON), 0, true);
         assert_eq!(rec.staged()[0].ele, 165, "and the staged sample carries it, rounded toward zero");
+    }
+
+    /// Feed one riding second of park-mode output: altitude first (as the app polls it), then the
+    /// fix. `lat_step` is microdegrees north of `BASE_LAT` for this fix.
+    fn park_second(rec: &mut RecorderMachine, t_s: u32, alt_m: f32, lat_step: i32, cadence: Option<u8>) {
+        let now_ms = t_s * 1000;
+        rec.note_sensor_clock(now_ms);
+        if let Some(rpm) = cadence {
+            rec.record_cadence(rpm, now_ms);
+        }
+        rec.record_altitude(alt_m, true);
+        rec.record_fix(Fix::at(BASE_LAT + lat_step, LON), now_ms, true);
+    }
+
+    #[test]
+    fn park_mode_excludes_a_lift_and_keeps_descent_and_later_climbs() {
+        let mut rec = recording();
+        rec.set_park_mode(true);
+        park_second(&mut rec, 0, 100.0, 0, None);
+        for t in 1..=30 {
+            park_second(&mut rec, t, 100.0 + t as f32, STEP_UD * t as i32, None);
+        }
+        assert!(rec.lift_active(), "a straight 1 m/s ascent at 5 m/s is a lift");
+        assert_eq!(rec.climb_m(), 0.0, "the lift's 30 m is excluded from the reported climb");
+        assert_eq!(rec.climb.ascent(), 30.0, "the raw dead-band still saw every metre");
+
+        for t in 31..=40 {
+            park_second(&mut rec, t, 130.0 - (t - 30) as f32, STEP_UD * t as i32, None);
+        }
+        assert!(!rec.lift_active(), "a descent ends the lift");
+        assert_eq!(rec.climb_m(), 0.0, "the descent does not add climb");
+        assert!(rec.climb.descent() > 0.0, "and the raw descent still counts");
+
+        // A pedalled climb after the lift (a fresh cadence reading vetoes the lift detector).
+        for t in 41..=50 {
+            park_second(&mut rec, t, 120.0 + (t - 40) as f32, STEP_UD * t as i32, Some(80));
+        }
+        assert!(!rec.lift_active());
+        let expected = rec.climb.ascent() - 30.0;
+        assert_eq!(rec.climb_m(), expected, "only the post-lift climb is reported");
+        assert!(expected > 0.0);
+        assert_eq!(rec.ride_stats().climb_m, expected as u16);
+        assert_eq!(rec.continuation().climb_m, expected);
+    }
+
+    #[test]
+    fn a_pedalled_climb_is_never_excluded_in_park_mode() {
+        let mut rec = recording();
+        rec.set_park_mode(true);
+        park_second(&mut rec, 0, 100.0, 0, Some(80));
+        for t in 1..=20 {
+            park_second(&mut rec, t, 100.0 + t as f32, STEP_UD * t as i32, Some(80));
+        }
+        assert!(!rec.lift_active(), "a cadence sensor says the rider is pedalling");
+        assert!(rec.climb_m() > 0.0);
+        assert_eq!(rec.climb_m(), rec.climb.ascent(), "nothing was excluded");
+    }
+
+    #[test]
+    fn a_rider_clearing_a_lift_restores_its_ascent_and_blocks_re_detection() {
+        let mut rec = recording();
+        rec.set_park_mode(true);
+        park_second(&mut rec, 0, 100.0, 0, None);
+        for t in 1..=10 {
+            park_second(&mut rec, t, 100.0 + t as f32, STEP_UD * t as i32, None);
+        }
+        assert!(rec.lift_active());
+        assert_eq!(rec.climb_m(), 0.0);
+        let raw = rec.climb.ascent();
+        assert!(raw > 0.0);
+
+        rec.toggle_lift();
+        assert!(!rec.lift_active(), "the rider cleared the false lift");
+        assert_eq!(rec.climb_m(), raw, "and the excluded ascent came back");
+
+        // Still climbing: a cleared lift waits for a descent before auto-detecting again.
+        for t in 11..=35 {
+            park_second(&mut rec, t, 100.0 + t as f32, STEP_UD * t as i32, None);
+        }
+        assert!(!rec.lift_active());
+        assert_eq!(rec.climb_m(), rec.climb.ascent(), "the rest of the climb counts");
+    }
+
+    #[test]
+    fn a_manual_lift_mark_excludes_a_slow_climb_until_cleared() {
+        let mut rec = recording();
+        rec.set_park_mode(true);
+        // 9 microdegrees/s is about 1 m/s: below the automatic lift speed band.
+        park_second(&mut rec, 0, 100.0, 0, None);
+        rec.toggle_lift();
+        assert!(rec.lift_active(), "the rider marked a lift");
+        for t in 1..=10 {
+            park_second(&mut rec, t, 100.0 + t as f32, 9 * t as i32, None);
+        }
+        assert_eq!(rec.climb_m(), 0.0, "the marked lift's ascent is excluded");
+        let raw = rec.climb.ascent();
+        assert!(raw > 0.0);
+        rec.toggle_lift();
+        assert!(!rec.lift_active());
+        assert_eq!(rec.climb_m(), raw, "clearing it restores the ascent");
+    }
+
+    #[test]
+    fn switching_park_mode_off_restores_every_excluded_metre() {
+        let mut rec = recording();
+        rec.set_park_mode(true);
+        park_second(&mut rec, 0, 100.0, 0, None);
+        for t in 1..=25 {
+            park_second(&mut rec, t, 100.0 + t as f32, STEP_UD * t as i32, None);
+        }
+        assert_eq!(rec.climb_m(), 0.0);
+        let raw = rec.climb.ascent();
+        assert!(raw > 0.0);
+        rec.set_park_mode(false);
+        assert!(!rec.lift_active());
+        assert_eq!(rec.climb_m(), raw, "park mode off means normal statistics");
     }
 
     #[test]
